@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Z-Image Studio</title><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><div class="brand"><span class="mark">✳</span> Z-IMAGE <span class="muted">/ STUDIO</span></div><div class="status"><span class="dot"></span><span id="status">Connecting</span></div></header>
+  <main>
+    <section class="intro"><div><p class="eyebrow">LOCAL IMAGE GENERATION <span>✳</span> Z-IMAGE-TURBO</p><h1>Imagine.<br><em>Then create.</em></h1><p class="lead">Turn an idea into an image, right on your machine.</p></div><div class="intro-note"><span>01 — STUDIO</span><p>A little space<br>for big ideas.</p></div></section>
+    <div class="workspace"><section class="panel controls"><div class="section-title"><span>01 / PROMPT</span><span>✳</span></div><h2>Start with an idea</h2><p class="hint">Describe the scene, lighting, and details you want to see.</p>
+      <form id="form"><label for="prompt">PROMPT <span id="count">0 / 4000</span></label><textarea id="prompt" maxlength="4000" required placeholder="A sunny afternoon by the coast..."></textarea>
+      <div class="samples"><span>TRY AN IDEA</span><button type="button" data-sample="beach">↗ Bai Dau, Vung Tau</button><button type="button" data-sample="church">↗ Notre-Dame Cathedral</button></div>
+      <div class="edit-box"><label for="source">EDIT AN IMAGE <small>optional</small></label><input id="source" type="file" accept="image/png,image/jpeg,image/webp"><p class="hint">Upload an image, then paint over the part to replace. The image is resized to the selected dimensions.</p><div id="editor" class="editor" hidden><canvas id="source-canvas"></canvas><canvas id="mask-canvas" aria-label="Paint the area to edit"></canvas></div><div id="edit-tools" class="edit-tools" hidden><label for="brush">BRUSH SIZE</label><input id="brush" type="range" min="10" max="180" value="60"><button id="clear-mask" type="button">Clear mask</button><button id="remove-source" type="button">Remove image</button></div></div>
+      <div class="fields"><div><label for="width">WIDTH</label><select id="width"><option>1024</option><option>768</option><option>512</option></select></div><div><label for="height">HEIGHT</label><select id="height"><option>1024</option><option>768</option><option>512</option></select></div><div><label for="seed">SEED <small>optional</small></label><input id="seed" type="text" maxlength="128" placeholder="Number or text"></div></div>
+      <button class="generate" id="submit" type="submit"><span>Generate image</span><span>↗</span></button><p class="footnote">Z-IMAGE-TURBO · 9 STEPS · RUNS LOCALLY</p></form>
+    </section><section class="panel result"><div class="section-title"><span>02 / RESULT</span><span>✳</span></div><div id="canvas" class="canvas"><div id="placeholder" class="placeholder"><div class="orb">✳</div><p>A space for<br><em>your ideas.</em></p><span>YOUR IMAGE WILL APPEAR HERE</span></div><img id="image" alt="Generated image" hidden></div><div class="result-bottom"><div><strong id="result-title">No image yet</strong><p id="meta">Write a prompt to get started.</p></div><a id="download" class="download" hidden download>Download ↓</a></div><p id="error" class="error" role="alert"></p></section></div>
+  </main><footer><span>MADE FOR NEW IDEAS</span><span>Z-IMAGE STUDIO © LOCAL</span></footer><script src="/app.js"></script>
+</body></html>

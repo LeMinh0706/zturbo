@@ -1,0 +1,14 @@
+services:
+  zturbo:
+    build: .
+    network_mode: host
+    gpus: all
+    user: "${ZTURBO_UID:-1000}:${ZTURBO_GID:-1000}"
+    environment:
+      ZTURBO_MODE: ${ZTURBO_MODE:-balanced}
+      ZTURBO_ALLOWED_ORIGINS: ${ZTURBO_ALLOWED_ORIGINS:-}
+    volumes:
+      - ./.cache/huggingface:/data/huggingface
+      - ./outputs:/data/outputs
+    stop_grace_period: 45s
+    restart: unless-stopped

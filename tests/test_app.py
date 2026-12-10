@@ -1,0 +1,110 @@
+import base64
+import io
+import http.client
+import json
+import threading
+import tempfile
+from pathlib import Path
+import unittest
+from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+
+from app.inference import BusyError, Generator, decode_image, resolve_seed
+from app.server import Handler
+
+
+class InferenceValidationTests(unittest.TestCase):
+    def test_text_and_numeric_seeds(self):
+        self.assertEqual(resolve_seed("42"), 42)
+        self.assertEqual(resolve_seed("  hello  "), 754077114)
+        self.assertEqual(resolve_seed("hello"), resolve_seed("hello"))
+        self.assertNotEqual(resolve_seed("hello"), resolve_seed("Hello"))
+        for value in (-1, 2147483648, True, "-1", "a" * 129):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                resolve_seed(value)
+
+    def test_image_and_mask_validation(self):
+        from PIL import Image
+        def data(image):
+            buf = io.BytesIO()
+            image.save(buf, format="PNG")
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        image = data(Image.new("RGB", (512, 512), "blue"))
+        mask = data(Image.new("L", (512, 512), 0))
+        self.assertEqual(decode_image(image, "RGB", 512, 512).size, (512, 512))
+        for image_data, width in [(image, 768), ("data:image/png;base64,broken", 512)]:
+            with self.assertRaises(ValueError):
+                decode_image(image_data, "RGB", width, 512)
+        with self.assertRaisesRegex(ValueError, "Paint"):
+            Generator().generate("test", width=512, height=512, image=image, mask=mask)
+        with self.assertRaisesRegex(ValueError, "Both"):
+            Generator().generate("test", width=512, height=512, image=image)
+
+    def test_bad_inputs_and_busy(self):
+        generator = Generator()
+        for args in [dict(prompt=''), dict(prompt='a', width=513), dict(prompt='a', seed=-1), dict(prompt='a', width=True)]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                generator.generate(**args)
+        generator.lock.acquire()
+        try:
+            with self.assertRaises(BusyError):
+                generator.generate('test')
+        finally:
+            generator.lock.release()
+
+
+class HttpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+
+    def request(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port)
+        conn.request(method, path, body, headers or {})
+        response = conn.getresponse()
+        result = response.status, response.read()
+        conn.close()
+        return result
+
+    def test_ui_and_status(self):
+        self.assertEqual(self.request('GET', '/')[0], 200)
+        self.assertEqual(self.request('GET', '/?source=share')[0], 200)
+        self.assertEqual(json.loads(self.request('GET', '/api/status')[1])['state'], 'idle')
+        self.assertEqual(self.request('GET', '/images/../../README.md')[0], 404)
+
+    def test_showcase_lists_only_generated_images_newest_first(self):
+        with tempfile.TemporaryDirectory() as directory, patch('app.server.OUTPUT', Path(directory)):
+            self.assertEqual(json.loads(self.request('GET', '/api/showcase')[1]), {'images': []})
+            older = Path(directory) / '11111111-1111-1111-1111-111111111111.png'
+            newer = Path(directory) / '22222222-2222-2222-2222-222222222222.png'
+            older.write_bytes(b'old')
+            newer.write_bytes(b'new')
+            import os
+            os.utime(older, (1, 1))
+            os.utime(newer, (2, 2))
+            (Path(directory) / 'other.png').write_bytes(b'ignored')
+            images = json.loads(self.request('GET', '/api/showcase')[1])['images']
+            self.assertEqual([item['url'] for item in images], ['/images/' + newer.name, '/images/' + older.name])
+            self.assertEqual(self.request('GET', '/showcase')[0], 200)
+            self.assertNotIn(b'/showcase', self.request('GET', '/')[1])
+
+    def test_generate_validation_and_origin(self):
+        body = json.dumps({'prompt': '', 'width': 1024})
+        self.assertEqual(self.request('POST', '/api/generate', body)[0], 400)
+        self.assertEqual(self.request('POST', '/api/generate', body, {'Origin': 'https://evil.example'})[0], 403)
+        with patch.dict('os.environ', {'ZTURBO_ALLOWED_ORIGINS': 'https://trusted.example'}), patch('app.server.engine.generate', return_value={'seed': 42}):
+            self.assertEqual(self.request('POST', '/api/generate', json.dumps({'prompt':'test'}), {'Origin': 'https://trusted.example'})[0], 200)
+        with patch('app.server.engine.generate', return_value={'seed': 42}):
+            self.assertEqual(json.loads(self.request('POST', '/api/generate', json.dumps({'prompt':'test'}))[1])['seed'], 42)
+
+
+if __name__ == '__main__':
+    unittest.main()
