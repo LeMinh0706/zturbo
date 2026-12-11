@@ -38,7 +38,13 @@ class InferenceValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Paint"):
             Generator().generate("test", width=512, height=512, image=image, mask=mask)
         with self.assertRaisesRegex(ValueError, "Both"):
-            Generator().generate("test", width=512, height=512, image=image)
+            Generator().generate("test", width=512, height=512, mask=mask)
+        for strength in (0.1, 1.5, True, "0.5"):
+            with self.subTest(strength=strength), self.assertRaisesRegex(ValueError, "Strength"):
+                Generator().generate("test", width=512, height=512, image=image, strength=strength)
+        for args in (dict(strength=0.5), dict(image=image, mask=mask, strength=0.5)):
+            with self.assertRaisesRegex(ValueError, "image-to-image"):
+                Generator().generate("test", width=512, height=512, **args)
 
     def test_bad_inputs_and_busy(self):
         generator = Generator()

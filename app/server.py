@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
             if length < 1 or length > 16_000_000:
                 raise ValueError("Invalid or oversized request.")
             data = json.loads(self.rfile.read(length))
-            if not isinstance(data, dict) or set(data) - {"prompt", "width", "height", "seed", "image", "mask"}:
+            if not isinstance(data, dict) or set(data) - {"prompt", "width", "height", "seed", "image", "mask", "strength"}:
                 raise ValueError("Invalid request.")
             result = engine.generate(**data)
             self.respond(200, result)

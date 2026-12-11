@@ -22,6 +22,53 @@ class BusyError(Exception):
     pass
 
 
+def skip_full_attention_mask():
+    """Drop the all-true attention mask Z-Image passes for single-image batches.
+
+    PyTorch SDPA cannot use its Flash Attention kernel when any mask is given;
+    an all-true mask has no effect, so removing it is exact up to kernel rounding.
+    """
+    import diffusers.models.transformers.transformer_z_image as z_image
+    dispatch = z_image.dispatch_attention_fn
+    if getattr(dispatch, "_zturbo_skips_mask", False):
+        return
+
+    def dispatch_without_full_mask(*args, attn_mask=None, **kwargs):
+        if attn_mask is not None and attn_mask.shape[0] == 1 and bool(attn_mask.all()):
+            attn_mask = None
+        return dispatch(*args, attn_mask=attn_mask, **kwargs)
+
+    dispatch_without_full_mask._zturbo_skips_mask = True
+    z_image.dispatch_attention_fn = dispatch_without_full_mask
+
+
+def load_fp8_pipeline(torch):
+    """Load every component on the GPU with FP8 transformer and text encoder weights."""
+    try:
+        from torchao.quantization import (Float8DynamicActivationFloat8WeightConfig,
+                                          Float8WeightOnlyConfig, PerTensor, quantize_)
+    except ImportError as exc:
+        raise RuntimeError("ZTURBO_MODE=fp8 requires torchao; install requirements.txt.") from exc
+    from diffusers import ZImagePipeline, ZImageTransformer2DModel
+    from transformers import Qwen3Model
+    # Quantize each large component right after loading it so both never sit
+    # on the GPU in BF16 at the same time. Per-row FP8 scaling is unavailable
+    # for this GPU generation in the pinned PyTorch, so use per-tensor scaling.
+    transformer = ZImageTransformer2DModel.from_pretrained(
+        MODEL, subfolder="transformer", revision=REVISION, torch_dtype=torch.bfloat16, device_map="cuda")
+    quantize_(transformer, Float8DynamicActivationFloat8WeightConfig(granularity=PerTensor()))
+    torch.cuda.empty_cache()
+    text_encoder = Qwen3Model.from_pretrained(
+        MODEL, subfolder="text_encoder", revision=REVISION, dtype=torch.bfloat16, device_map="cuda")
+    quantize_(text_encoder, Float8WeightOnlyConfig())
+    torch.cuda.empty_cache()
+    pipe = ZImagePipeline.from_pretrained(
+        MODEL, revision=REVISION, torch_dtype=torch.bfloat16,
+        transformer=transformer, text_encoder=text_encoder)
+    pipe.vae.to("cuda")
+    return pipe
+
+
 def resolve_seed(value):
     """Resolve a numeric or textual seed to a deterministic 31-bit integer."""
     if value is None:
@@ -61,18 +108,29 @@ class Generator:
         self.lock = threading.Lock()
         self.pipe = None
         self.inpaint_pipe = None
+        self.img2img_pipe = None
         self.state = "idle"
 
-    def generate(self, prompt, width=1024, height=1024, seed=None, image=None, mask=None):
+    def generate(self, prompt, width=1024, height=1024, seed=None, image=None, mask=None, strength=None):
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
             raise ValueError("Prompt must contain 1 to 4000 characters.")
         for value in (width, height):
             if type(value) is not int or value < 512 or value > 1024 or value % 32:
                 raise ValueError("Width and height must be between 512 and 1024 and divisible by 32.")
         seed = resolve_seed(seed)
-        if (image is None) != (mask is None):
+        if mask is not None and image is None:
             raise ValueError("Both an image and a mask are required for editing.")
-        if image is not None:
+        if strength is not None and (image is None or mask is not None):
+            raise ValueError("Strength applies only to image-to-image generation without a mask.")
+        if image is not None and mask is None:
+            # Image-to-image: the source (for example a collage of ingredient
+            # images) is partly noised, then redrawn to follow the prompt.
+            if strength is None:
+                strength = 0.8
+            if type(strength) not in (int, float) or not 0.2 <= strength <= 1:
+                raise ValueError("Strength must be a number between 0.2 and 1.")
+            image = decode_image(image, "RGB", width, height)
+        elif image is not None:
             image = decode_image(image, "RGB", width, height)
             mask = decode_image(mask, "L", width, height)
             if mask.getbbox() is None:
@@ -89,8 +147,11 @@ class Generator:
             if self.pipe is None:
                 self.state = "loading"
                 from diffusers import ZImagePipeline
-                mode = os.environ.get("ZTURBO_MODE", "balanced")
-                if mode == "balanced":
+                skip_full_attention_mask()
+                mode = os.environ.get("ZTURBO_MODE", "fp8")
+                if mode == "fp8":
+                    pipe = load_fp8_pipeline(torch)
+                elif mode == "balanced":
                     # Keep headroom for activations and the VAE, and load components
                     # directly onto their assigned devices instead of staging all
                     # weights in host RAM first.
@@ -106,7 +167,7 @@ class Generator:
                     else:
                         pipe.to("cuda")
                 else:
-                    raise ValueError("ZTURBO_MODE must be balanced, offload, or gpu.")
+                    raise ValueError("ZTURBO_MODE must be fp8, balanced, offload, or gpu.")
                 self.pipe = pipe
             self.state = "generating"
             torch.cuda.reset_peak_memory_stats()
@@ -114,7 +175,13 @@ class Generator:
                 kwargs = dict(prompt=prompt.strip(), width=width, height=height,
                               num_inference_steps=9, guidance_scale=0.0,
                               generator=torch.Generator("cuda").manual_seed(seed))
-                if image is not None:
+                if image is not None and mask is None:
+                    from diffusers import ZImageImg2ImgPipeline
+                    if self.img2img_pipe is None:
+                        self.img2img_pipe = ZImageImg2ImgPipeline(**self.pipe.components)
+                    kwargs.update(image=image, strength=float(strength))
+                    image = self.img2img_pipe(**kwargs).images[0]
+                elif image is not None:
                     from diffusers import ZImageInpaintPipeline
                     if self.inpaint_pipe is None:
                         self.inpaint_pipe = ZImageInpaintPipeline(**self.pipe.components)
