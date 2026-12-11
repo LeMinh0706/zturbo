@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from app.inference import BusyError, Generator, OUTPUT
+from app.inference import BusyError, Generator, OUTPUT, StorageError
 
 ROOT = Path(__file__).resolve().parent.parent
 engine = Generator()
@@ -141,6 +141,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400, {"error": str(exc)})
         except BusyError as exc:
             self.respond(409, {"error": str(exc)})
+        except StorageError as exc:
+            logging.error("%s", exc)
+            self.respond(503, {"error": str(exc)})
         except Exception:
             logging.exception("Inference failed")
             self.respond(503, {"error": "Image generation failed. Check the GPU, driver, memory, and server logs."})

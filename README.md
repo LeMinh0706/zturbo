@@ -44,13 +44,41 @@ Paste images into the page (Ctrl+V), drop them on the prompt or the **Ingredient
 
 Choose an image under **Edit an image**, paint over the area to replace, and enter a prompt describing the desired result. The selected region is inpainted using the existing Z-Image-Turbo model; this is not identity-preserving face swap or an instruction-tuned image editor, so results may vary. The uploaded image is resized to the selected dimensions (changing dimensions clears the mask); use matching aspect ratios to avoid distortion. Use **Remove image** to return to text-to-image generation. Uploaded source images and masks are held in memory during the request; only the resulting PNG is saved locally.
 
+## Remote MCP server for Claude
+
+`app/mcp_server.py` exposes a `generate_image` tool over MCP (Streamable HTTP at `/mcp`) so Claude can generate images on this GPU from anywhere. It forwards calls to the web server on `127.0.0.1:7603`, so the model is loaded only once and the web server stays private. The tool returns a JPEG preview plus `image_id`, seed, size and time; the full PNG stays in `outputs/`. Passing an earlier `image_id` as `source_image_id` (with optional `strength`) redraws that image.
+
+Every MCP request needs an OAuth access token. Clients register themselves, then you sign in once on the server's login page with a password; tokens last one hour and refresh tokens 30 days, and only their hashes are stored in `.mcp-state/auth.json`. Ten wrong passwords within 15 minutes block sign-in for 15 minutes.
+
+1. In the Cloudflare dashboard, add a public hostname to your tunnel (for example `image-mcp.example.com`) with service `http://localhost:3067`. Do not route the web UI port 7603. Exclude this hostname from interactive challenges (Bot Fight Mode, managed challenges) and caching, since MCP clients cannot solve challenges.
+2. Add to `.env`:
+
+   ```bash
+   ZTURBO_MCP_PUBLIC_URL=https://image-mcp.example.com
+   ZTURBO_MCP_PASSWORD=a-long-random-password
+   ```
+
+3. Start it next to the web server:
+
+   ```bash
+   mkdir -p .mcp-state
+   docker compose --profile mcp up -d --build
+   ```
+
+   Without Docker: `python -m app.mcp_server` (it reads the same settings from the environment or `.env`, and listens on `127.0.0.1:3067`; set `ZTURBO_MCP_PORT` to change it).
+4. Connect Claude:
+   - Claude web, desktop or mobile: **Settings → Connectors → Add custom connector**, URL `https://image-mcp.example.com/mcp`, then **Connect** and enter the password. Organization plans may require an owner to allow custom connectors.
+   - Claude Code: `claude mcp add --transport http zturbo-images https://image-mcp.example.com/mcp`, then run `/mcp` and choose the server to sign in.
+
+To sign out every client, stop the MCP service, delete `.mcp-state/auth.json`, and start it again; change the password too if it may have leaked. A call waits up to 45 seconds when the GPU is busy, then reports that it is busy; Cloudflare closes requests that take longer than about 100 seconds, so the first call after a restart (model loading) can be the slowest. Prompts and previews pass through Anthropic's service as part of the conversation.
+
 ## Operations and scope
 
 - Only one inference runs at a time; concurrent requests receive HTTP 409. The seed accepts a number or up to 128 characters of text. Text is trimmed and converted deterministically using the low 31 bits of the first four SHA-256 bytes; it is case-sensitive. Empty seeds are random. The result includes the actual numeric seed for reproducibility within the same environment, mode, and library versions; images generated before the FP8 and attention changes may not reproduce exactly. A seed does not preserve an existing image when the prompt changes.
-- The first generation includes model loading time. The interface shows elapsed time and peak allocated VRAM. Generated images are not automatically deleted; manage disk usage in the output directory or volume.
+- The first generation includes model loading time. The interface shows elapsed time and peak allocated VRAM. Generated images are not automatically deleted; manage disk usage in the output directory or volume. To remove images, delete the files inside `outputs/` (for example `rm outputs/*.png`) rather than the folder itself: Docker keeps using a deleted bind-mounted folder, so generation then fails with a message asking you to run `mkdir outputs` and `docker compose restart`.
 - If `nvidia-smi` fails or `/dev/nvidia*` is missing, fix the host NVIDIA driver first. If inference runs out of VRAM, try smaller dimensions, reduce other GPU workloads, or experiment with CPU offload when sufficient system RAM is available. Check server logs for diagnostics.
 - The browser origin is restricted to localhost. If accessing through a trusted local proxy, set `ZTURBO_ALLOWED_ORIGINS` to its exact origin (or a comma-separated list) in the environment or in the Git-ignored `.env` file. Only configure origins you trust. This does not add authentication.
-- The web server has no authentication and is intended for localhost only. Do not expose it publicly, including through a tunnel. The MCP service, OAuth, Cloudflare Tunnel, and Claude integration described in `PLAN.md` are not implemented. Authentication must be designed and tested before remote public access.
+- The web server has no authentication and is intended for localhost only. Do not expose it publicly, including through a tunnel. For remote access from Claude, expose only the OAuth-protected MCP server described below.
 - Inference parameters follow the [model card](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo): BF16, nine steps, and zero guidance. The model is licensed under Apache 2.0; see its repository for license notices.
 
 ## Example benchmark

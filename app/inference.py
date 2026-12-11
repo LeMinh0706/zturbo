@@ -22,6 +22,27 @@ class BusyError(Exception):
     pass
 
 
+class StorageError(Exception):
+    pass
+
+
+def ensure_output_dir():
+    """Create the output directory, or fail before inference if it cannot be used.
+
+    If the host deletes a bind-mounted output directory, the container keeps
+    the deleted directory: it still "exists" and looks writable, but creating
+    files fails. A link count of zero identifies it.
+    """
+    try:
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        deleted = os.stat(OUTPUT).st_nlink == 0
+    except OSError as exc:
+        raise StorageError(f"The output folder cannot be used: {exc.strerror}.") from exc
+    if deleted:
+        raise StorageError("The output folder was deleted while the server was running. Recreate it "
+                           "(mkdir outputs) and restart the server (docker compose restart).")
+
+
 def skip_full_attention_mask():
     """Drop the all-true attention mask Z-Image passes for single-image batches.
 
@@ -135,6 +156,7 @@ class Generator:
             mask = decode_image(mask, "L", width, height)
             if mask.getbbox() is None:
                 raise ValueError("Paint the area to edit before generating.")
+        ensure_output_dir()
         if not self.lock.acquire(blocking=False):
             raise BusyError("Another image is being generated. Please try again later.")
         started = time.monotonic()
@@ -189,7 +211,7 @@ class Generator:
                     image = self.inpaint_pipe(**kwargs).images[0]
                 else:
                     image = self.pipe(**kwargs).images[0]
-            OUTPUT.mkdir(parents=True, exist_ok=True)
+            ensure_output_dir()
             image_id = str(uuid.uuid4())
             image.save(OUTPUT / f"{image_id}.png")
             return {"image_id": image_id, "url": f"/images/{image_id}.png", "seed": seed,

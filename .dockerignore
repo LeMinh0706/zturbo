@@ -10,3 +10,4 @@ outputs
 __pycache__
 *.pyc
 *.log
+.mcp-state

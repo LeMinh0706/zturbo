@@ -6,3 +6,4 @@ torchao==0.12.0
 safetensors==0.7.0
 Pillow==12.0.0
 sentencepiece==0.2.1
+mcp==2.3.0

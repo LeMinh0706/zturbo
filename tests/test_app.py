@@ -46,6 +46,19 @@ class InferenceValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "image-to-image"):
                 Generator().generate("test", width=512, height=512, **args)
 
+    def test_deleted_output_directory_fails_before_inference(self):
+        import os
+        from app.inference import StorageError
+        previous = os.getcwd()
+        directory = tempfile.mkdtemp()
+        try:
+            # A deleted directory that is still in use, like a removed bind-mount source.
+            os.chdir(directory); os.rmdir(directory)
+            with patch('app.inference.OUTPUT', Path('.')), self.assertRaisesRegex(StorageError, 'deleted'):
+                Generator().generate('test', width=512, height=512)
+        finally:
+            os.chdir(previous)
+
     def test_bad_inputs_and_busy(self):
         generator = Generator()
         for args in [dict(prompt=''), dict(prompt='a', width=513), dict(prompt='a', seed=-1), dict(prompt='a', width=True)]:

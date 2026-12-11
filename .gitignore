@@ -7,3 +7,4 @@ outputs/
 .env.*
 !.env.example
 *.log
+.mcp-state/

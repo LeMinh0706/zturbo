@@ -12,3 +12,21 @@ services:
       - ./outputs:/data/outputs
     stop_grace_period: 45s
     restart: unless-stopped
+
+  # Remote MCP endpoint for Claude. Start with: docker compose --profile mcp up -d
+  zturbo-mcp:
+    build: .
+    profiles: ["mcp"]
+    command: ["python", "-m", "app.mcp_server"]
+    network_mode: host
+    user: "${ZTURBO_UID:-1000}:${ZTURBO_GID:-1000}"
+    environment:
+      ZTURBO_MCP_PUBLIC_URL: ${ZTURBO_MCP_PUBLIC_URL:-}
+      ZTURBO_MCP_PASSWORD: ${ZTURBO_MCP_PASSWORD:-}
+      ZTURBO_MCP_PORT: ${ZTURBO_MCP_PORT:-3067}
+      ZTURBO_MCP_STATE: /data/mcp-state/auth.json
+    volumes:
+      - ./.mcp-state:/data/mcp-state
+    depends_on:
+      - zturbo
+    restart: unless-stopped
