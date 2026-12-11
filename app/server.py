@@ -7,12 +7,63 @@ import signal
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from app.inference import BusyError, Generator, OUTPUT
 
 ROOT = Path(__file__).resolve().parent.parent
 engine = Generator()
+IMAGE_NAME = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png")
+
+
+def png_size(path):
+    """Read width and height from the PNG header so the gallery can reserve space."""
+    try:
+        with open(path, "rb") as file:
+            header = file.read(24)
+    except OSError:
+        return {}
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        return {}
+    return {"width": int.from_bytes(header[16:20], "big"), "height": int.from_bytes(header[20:24], "big")}
+
+
+def showcase_page(query):
+    """Return one page of generated images, newest first.
+
+    The cursor is the (mtime_ns, name) of the last image already shown, so
+    images generated while someone is browsing do not shift later pages.
+    """
+    limit = query.get("limit", ["20"])[-1]
+    if not re.fullmatch(r"[0-9]{1,3}", limit) or not 1 <= int(limit) <= 100:
+        raise ValueError("limit must be between 1 and 100.")
+    limit = int(limit)
+    cursor = query.get("cursor", [None])[-1]
+    if cursor is not None:
+        mtime, _, name = cursor.partition("_")
+        if not re.fullmatch(r"[0-9]{1,20}", mtime) or not IMAGE_NAME.fullmatch(name):
+            raise ValueError("Invalid cursor.")
+        cursor = (int(mtime), name)
+    entries = []
+    if OUTPUT.is_dir():
+        with os.scandir(OUTPUT) as scan:
+            for entry in scan:
+                if not IMAGE_NAME.fullmatch(entry.name):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        entries.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
+                except FileNotFoundError:
+                    continue
+    entries.sort(reverse=True)
+    total = len(entries)
+    if cursor is not None:
+        entries = [entry for entry in entries if entry < cursor]
+    page = entries[:limit]
+    return {"images": [{"url": f"/images/{name}", "created_at": mtime / 1e9, **png_size(OUTPUT / name)}
+                       for mtime, name in page],
+            "total": total,
+            "next_cursor": f"{page[-1][0]}_{page[-1][1]}" if len(entries) > limit else None}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -33,22 +84,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self.path = urlsplit(self.path).path
+        parts = urlsplit(self.path)
+        self.path = parts.path
         if self.path == "/api/status":
             return self.respond(200, {"state": engine.state})
         if self.path == "/api/showcase":
-            images = []
-            if OUTPUT.is_dir():
-                for path in OUTPUT.iterdir():
-                    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png", path.name):
-                        continue
-                    try:
-                        if path.is_file() and not path.is_symlink():
-                            images.append({"url": f"/images/{path.name}", "created_at": path.stat().st_mtime})
-                    except FileNotFoundError:
-                        continue
-            images.sort(key=lambda item: item["created_at"], reverse=True)
-            return self.respond(200, {"images": images})
+            try:
+                return self.respond(200, showcase_page(parse_qs(parts.query)))
+            except ValueError as exc:
+                return self.respond(400, {"error": str(exc)})
         files = {"/": (ROOT / "static/index.html", "text/html; charset=utf-8"),
                  "/showcase": (ROOT / "static/showcase.html", "text/html; charset=utf-8"),
                  "/showcase.js": (ROOT / "static/showcase.js", "text/javascript; charset=utf-8"),
@@ -57,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
                  "/style.css": (ROOT / "static/style.css", "text/css; charset=utf-8")}
         if self.path in files:
             path, kind = files[self.path]
-        elif re.fullmatch(r"/images/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png", self.path):
+        elif self.path.startswith("/images/") and IMAGE_NAME.fullmatch(self.path[len("/images/"):]):
             path, kind = OUTPUT / self.path.rsplit("/", 1)[-1], "image/png"
         else:
             return self.respond(404, {"error": "Not found."})

@@ -88,7 +88,7 @@ class HttpTests(unittest.TestCase):
 
     def test_showcase_lists_only_generated_images_newest_first(self):
         with tempfile.TemporaryDirectory() as directory, patch('app.server.OUTPUT', Path(directory)):
-            self.assertEqual(json.loads(self.request('GET', '/api/showcase')[1]), {'images': []})
+            self.assertEqual(json.loads(self.request('GET', '/api/showcase')[1]), {'images': [], 'total': 0, 'next_cursor': None})
             older = Path(directory) / '11111111-1111-1111-1111-111111111111.png'
             newer = Path(directory) / '22222222-2222-2222-2222-222222222222.png'
             older.write_bytes(b'old')
@@ -101,6 +101,33 @@ class HttpTests(unittest.TestCase):
             self.assertEqual([item['url'] for item in images], ['/images/' + newer.name, '/images/' + older.name])
             self.assertEqual(self.request('GET', '/showcase')[0], 200)
             self.assertNotIn(b'/showcase', self.request('GET', '/')[1])
+
+    def test_showcase_pages_with_a_stable_cursor(self):
+        import os
+        with tempfile.TemporaryDirectory() as directory, patch('app.server.OUTPUT', Path(directory)):
+            names = [f'{i:08x}-0000-0000-0000-000000000000.png' for i in range(5)]
+            for i, name in enumerate(names):
+                (Path(directory) / name).write_bytes(b'x')
+                os.utime(Path(directory) / name, (i + 1, i + 1))
+            # Two images share a timestamp; the name breaks the tie.
+            os.utime(Path(directory) / names[3], (4, 4)); os.utime(Path(directory) / names[2], (4, 4))
+            seen, cursor = [], None
+            while True:
+                query = '/api/showcase?limit=2' + (f'&cursor={cursor}' if cursor else '')
+                page = json.loads(self.request('GET', query)[1])
+                self.assertEqual(page['total'], 5 if len(seen) < 2 else 6)
+                self.assertLessEqual(len(page['images']), 2)
+                seen += [item['url'].rsplit('/', 1)[1] for item in page['images']]
+                if len(seen) == 2:
+                    # A new image during browsing must not shift later pages.
+                    newest = Path(directory) / 'ffffffff-0000-0000-0000-000000000000.png'
+                    newest.write_bytes(b'x'); os.utime(newest, (99, 99))
+                cursor = page['next_cursor']
+                if not cursor:
+                    break
+            self.assertEqual(seen, [names[4], names[3], names[2], names[1], names[0]])
+            for query in ('limit=0', 'limit=101', 'limit=abc', 'limit=%C2%B2', 'cursor=bad', 'cursor=1_../x.png'):
+                self.assertEqual(self.request('GET', '/api/showcase?' + query)[0], 400, query)
 
     def test_generate_validation_and_origin(self):
         body = json.dumps({'prompt': '', 'width': 1024})
