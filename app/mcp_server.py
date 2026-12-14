@@ -11,6 +11,7 @@ Optional:
   ZTURBO_MCP_PORT        loopback port to listen on (default 3067)
   ZTURBO_API             local web API (default http://127.0.0.1:7603)
   ZTURBO_MCP_STATE       OAuth state file (default .mcp-state/auth.json)
+  ZTURBO_OUTPUT          generated images, for the /admini page (default outputs)
 """
 import asyncio
 import base64
@@ -34,6 +35,7 @@ from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
+from app.admin import add_admin_routes
 from mcp.server.auth.provider import (AccessToken, AuthorizationCode, AuthorizationParams, AuthorizeError,
                                       RefreshToken, TokenError, construct_redirect_uri)
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
@@ -141,13 +143,19 @@ class PasswordAuthProvider:
         self.failures = [t for t in self.failures if t > now - FAILURE_WINDOW]
         return len(self.failures) >= MAX_FAILURES
 
+    def check_password(self, password):
+        """Compare in constant time; the caller holds the lock. Shared by OAuth and /admini."""
+        if self.locked_out():
+            raise PermissionError("Too many failed attempts. Try again in 15 minutes.")
+        if hmac.compare_digest(digest(password), self.password):
+            return True
+        self.failures.append(time.time())
+        return False
+
     def complete_login(self, request_id, password):
         """Return the client redirect URL after a correct password, or None."""
         with self.lock:
-            if self.locked_out():
-                raise PermissionError("Too many failed attempts. Try again in 15 minutes.")
-            if not hmac.compare_digest(digest(password), self.password):
-                self.failures.append(time.time())
+            if not self.check_password(password):
                 return None
             entry = self.pending.pop(request_id, None)
             if not entry or entry[0] <= time.time():
@@ -236,7 +244,7 @@ PAGE_HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referre
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"}
 
 
-def create_server(public_url, password, state_path, api_url, preview_size=1024):
+def create_server(public_url, password, state_path, api_url, preview_size=1024, output_dir=None):
     provider = PasswordAuthProvider(public_url, password, state_path)
     mcp = MCPServer(
         name="zturbo-images",
@@ -352,6 +360,7 @@ def create_server(public_url, password, state_path, api_url, preview_size=1024):
         meta["note"] = "The preview is a JPEG; the full-resolution PNG is kept on the server."
         return [Image(data=jpeg, format="jpeg"), json.dumps(meta)]
 
+    add_admin_routes(mcp, provider, Path(output_dir) if output_dir else ROOT / "outputs", public_url)
     return mcp, provider
 
 
@@ -367,7 +376,8 @@ def main():
         raise SystemExit("Set ZTURBO_MCP_PASSWORD to a password of at least 12 characters.")
     port = int(setting("ZTURBO_MCP_PORT", "3067"))
     state = setting("ZTURBO_MCP_STATE", str(ROOT / ".mcp-state" / "auth.json"))
-    mcp, provider = create_server(public_url, password, state, setting("ZTURBO_API", "http://127.0.0.1:7603"))
+    mcp, provider = create_server(public_url, password, state, setting("ZTURBO_API", "http://127.0.0.1:7603"),
+                                  output_dir=setting("ZTURBO_OUTPUT", str(ROOT / "outputs")))
     try:
         provider.save()  # Fail now, not when a client first registers.
     except OSError as exc:

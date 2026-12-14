@@ -70,6 +70,8 @@ Every MCP request needs an OAuth access token. Clients register themselves, then
    - Claude web, desktop or mobile: **Settings → Connectors → Add custom connector**, URL `https://image-mcp.example.com/mcp`, then **Connect** and enter the password. Organization plans may require an owner to allow custom connectors.
    - Claude Code: `claude mcp add --transport http zturbo-images https://image-mcp.example.com/mcp`, then run `/mcp` and choose the server to sign in.
 
+The MCP host also serves an image admin page at `https://image-mcp.example.com/admini`: sign in with `ZTURBO_MCP_PASSWORD` to browse generated images (40 at a time, as thumbnails), open the full PNG, and delete images one by one or in bulk. Deletion is permanent. Sign-in lasts 12 hours, shares the login lockout above, and ends when the MCP service restarts. The MCP container mounts `outputs/` for this page.
+
 To sign out every client, stop the MCP service, delete `.mcp-state/auth.json`, and start it again; change the password too if it may have leaked. A call waits up to 45 seconds when the GPU is busy, then reports that it is busy; Cloudflare closes requests that take longer than about 100 seconds, so the first call after a restart (model loading) can be the slowest. Prompts and previews pass through Anthropic's service as part of the conversation.
 
 ## Operations and scope

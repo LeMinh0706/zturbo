@@ -108,5 +108,73 @@ class McpOAuthTests(unittest.TestCase):
         self.assertIn(json.loads(saved)["access"].popitem()[0], provider.state["access"])
 
 
+class AdminPageTests(unittest.TestCase):
+    def setUp(self):
+        from PIL import Image
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        self.output = root / "outputs"
+        self.output.mkdir()
+        self.ids = [f"{i:08x}-0000-0000-0000-000000000000" for i in range(3)]
+        for image_id in self.ids:
+            Image.new("RGB", (640, 512), "teal").save(self.output / f"{image_id}.png")
+        (root / "secret.png").write_bytes(b"not listed")
+        mcp, self.provider = create_server(BASE, PASSWORD, root / "auth.json", "http://127.0.0.1:1", output_dir=self.output)
+        self.client = TestClient(mcp.streamable_http_app(stateless_http=True, json_response=True), base_url=BASE,
+                                 follow_redirects=False)
+        self.client.__enter__()
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.directory.cleanup()
+
+    def sign_in(self, password=PASSWORD, origin=BASE):
+        return self.client.post("/admini/login", data={"password": password}, headers={"Origin": origin} if origin else {})
+
+    def test_requires_sign_in(self):
+        page = self.client.get("/admini")
+        self.assertIn("Z-Image admin", page.text)
+        self.assertIn('name="password"', page.text)
+        self.assertIn("script-src 'nonce-", page.headers["content-security-policy"])
+        for path in ("/admini/api/images", f"/admini/images/{self.ids[0]}.png", f"/admini/thumbs/{self.ids[0]}.jpg"):
+            self.assertEqual(self.client.get(path).status_code, 401, path)
+        response = self.client.post("/admini/api/delete", json={"ids": self.ids}, headers={"Origin": BASE})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(len(list(self.output.iterdir())), 3)
+
+    def test_sign_in_checks_password_and_origin(self):
+        self.assertEqual(self.sign_in(origin=None).status_code, 403)
+        self.assertEqual(self.sign_in(origin="https://evil.example").status_code, 403)
+        self.assertEqual(self.sign_in("wrong").status_code, 401)
+        self.assertEqual(len(self.provider.failures), 1)  # shares the OAuth lockout
+        response = self.sign_in()
+        self.assertEqual(response.status_code, 303)
+        cookie = response.headers["set-cookie"]
+        for flag in ("HttpOnly", "SameSite=strict", "Path=/admini"):
+            self.assertIn(flag, cookie)
+
+    def test_browse_and_delete(self):
+        self.sign_in()
+        self.assertIn("Delete selected", self.client.get("/admini").text)
+        data = self.client.get("/admini/api/images?limit=2").json()
+        self.assertEqual((data["total"], len(data["images"])), (3, 2))
+        self.assertEqual(data["images"][0]["width"], 640)
+        image = self.client.get(data["images"][0]["url"])
+        self.assertEqual((image.status_code, image.headers["content-type"]), (200, "image/png"))
+        thumb = self.client.get(f"/admini/thumbs/{self.ids[0]}.jpg")
+        self.assertEqual((thumb.status_code, thumb.headers["content-type"]), (200, "image/jpeg"))
+        for path in ("/admini/images/secret.png", "/admini/images/..%2Fsecret.png", "/admini/thumbs/secret.jpg"):
+            self.assertEqual(self.client.get(path).status_code, 404, path)
+        delete = lambda ids, **kw: self.client.post("/admini/api/delete", json={"ids": ids}, **kw)
+        self.assertEqual(delete(self.ids[:2]).status_code, 403)  # no Origin header
+        self.assertEqual(delete(["../secret"], headers={"Origin": BASE}).status_code, 400)
+        response = delete(self.ids[:2] + [self.ids[0]], headers={"Origin": BASE})
+        self.assertEqual(response.json(), {"deleted": 2})
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()), [f"{self.ids[2]}.png"])
+        self.assertTrue((self.output.parent / "secret.png").exists())
+        self.client.post("/admini/logout", headers={"Origin": BASE})
+        self.assertEqual(self.client.get("/admini/api/images").status_code, 401)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -25,8 +25,11 @@ services:
       ZTURBO_MCP_PASSWORD: ${ZTURBO_MCP_PASSWORD:-}
       ZTURBO_MCP_PORT: ${ZTURBO_MCP_PORT:-3067}
       ZTURBO_MCP_STATE: /data/mcp-state/auth.json
+      ZTURBO_OUTPUT: /data/outputs
     volumes:
       - ./.mcp-state:/data/mcp-state
+      # Read and delete generated images from the /admini page.
+      - ./outputs:/data/outputs
     depends_on:
       - zturbo
     restart: unless-stopped
